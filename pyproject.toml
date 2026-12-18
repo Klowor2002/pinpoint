@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pinpoint"
+version = "1.0.0"
+description = "Standard-library-only dependency and supply-chain auditor for Python projects"
+requires-python = ">=3.10"
+dependencies = []

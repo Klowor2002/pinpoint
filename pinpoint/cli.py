@@ -26,7 +26,7 @@ def main(argv=None):
         result = audit(args.path)
         if args.html:
             Path(args.html).write_text(render_html(result), encoding="utf-8")
-    except OSError as err:
+    except Exception as err:  # last-resort net: hostile input gets exit 2, never a traceback
         print(f"pinpoint: {err}", file=sys.stderr)
         return 2
     color = sys.stdout.isatty() and not args.no_color and "NO_COLOR" not in os.environ

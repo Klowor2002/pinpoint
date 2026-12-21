@@ -65,10 +65,15 @@ def parse_requirement(text):
 
 
 def read_requirements(path, declared, seen):
+    path = Path(os.path.abspath(path))  # normalize ../ so include loops terminate
     if path in seen or not path.is_file():
         return
     seen.add(path)
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    try:
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return  # unreadable requirements degrade to no declarations, never a crash
+    for raw in lines:
         line = raw.split(" #")[0].strip()
         if line.startswith(("-r", "--requirement")):
             read_requirements(path.parent / line.split(None, 1)[-1], declared, seen)
@@ -80,23 +85,26 @@ def read_pyproject(path, declared, optional):
     if tomllib is None or not path.is_file():
         return
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
     except Exception:
         return  # a broken pyproject is the project's problem, not a crash here
-    project = data.get("project", {})
-    for req in project.get("dependencies", []):
-        if (parsed := parse_requirement(req)):
+    project = data.get("project") if isinstance(data.get("project"), dict) else {}
+    for req in project.get("dependencies", []) if isinstance(project.get("dependencies"), list) else []:
+        if isinstance(req, str) and (parsed := parse_requirement(req)):
             declared.setdefault(parsed[0], []).append((parsed[1], "pyproject.toml"))
-    for group in project.get("optional-dependencies", {}).values():
-        for req in group:
-            if (parsed := parse_requirement(req)):
+    groups = project.get("optional-dependencies", {})
+    for group in groups.values() if isinstance(groups, dict) else []:
+        for req in group if isinstance(group, list) else []:
+            if isinstance(req, str) and (parsed := parse_requirement(req)):
                 optional.add(parsed[0])
                 declared.setdefault(parsed[0], [])
-    poetry = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
-    for name, spec in poetry.items():
+    tool = data.get("tool", {})
+    poetry = tool.get("poetry", {}) if isinstance(tool, dict) else {}
+    poetry = poetry.get("dependencies", {}) if isinstance(poetry, dict) else {}
+    for name, spec in poetry.items() if isinstance(poetry, dict) else []:
         if norm(name) != "python":
-            text = spec if isinstance(spec, str) else spec.get("version", "")
-            declared.setdefault(norm(name), []).append((text, "pyproject.toml"))
+            text = spec if isinstance(spec, str) else spec.get("version", "") if isinstance(spec, dict) else ""
+            declared.setdefault(norm(name), []).append((text if isinstance(text, str) else "", "pyproject.toml"))
 
 
 def declared_deps(root):
@@ -124,10 +132,13 @@ def local_modules(root, files):
     """Names importable from the project itself (root, src layout, packages)."""
     local = set()
     for base in (root, root / "src"):
-        if base.is_dir():
-            local |= {p.stem for p in base.glob("*.py")} | \
-                     {p.name for p in base.iterdir() if p.is_dir() and any(p.glob("*.py"))}
-    local |= {p.parent.name for p in files if p.name == "__init__.py"}
+        try:
+            if base.is_dir():
+                local |= {p.stem for p in base.glob("*.py")} | \
+                         {p.name for p in base.iterdir() if p.is_dir() and any(p.glob("*.py"))}
+        except OSError:
+            continue  # unreadable directory degrades to no local modules, never a crash
+    local |= {p.parent.name for p in files if p.name == "__init__.py" and p.parent.parent in (root, root / "src")}
     return local - SKIP
 
 
@@ -137,7 +148,7 @@ def scan(root, files):
     for path in files:
         rel = str(path.relative_to(root)) if root.is_dir() else path.name
         try:
-            tree = ast.parse(path.read_bytes().decode("utf-8", "replace"))
+            tree = ast.parse(path.read_bytes())  # bytes: BOM and encoding cookies honoured
         except SyntaxError as err:
             problems.append(finding("PARSE", "error", rel, f"cannot parse: {err.msg}",
                                     "fix the syntax error; this file was not audited",
@@ -179,8 +190,7 @@ def audit(path, dist_map=None):
             dist_map = packages_distributions()
         except Exception:
             dist_map = {}
-    counts = {"stdlib": 0, "local": 0, "third_party": 0}
-    used = set()
+    counts, used = {"stdlib": 0, "local": 0, "third_party": 0}, set()
     for top in sorted(imports):
         if top in local:
             counts["local"] += 1
@@ -201,20 +211,19 @@ def audit(path, dist_map=None):
         findings.append(finding("SHADOW", "error", name,
                                 "local module shadows a standard-library module",
                                 f"rename `{name}`; imports of it will not reach the stdlib"))
-    for name, specs in sorted(declared.items()):
-        real = specs  # bare names count: they are the unpinned case
+    for name, specs in sorted(declared.items()):  # bare names count: they are the unpinned case
         if name not in used and name not in optional:
             findings.append(finding("UNUSED", "warn", name, "declared but never imported",
                                     "remove it, or keep it if a plugin loads it dynamically"))
-        distinct = {s for s, _ in real}
+        distinct = {",".join(sorted(re.sub(r"\s+", "", s).split(","))) for s, _ in specs}
         if len(distinct) > 1:
             findings.append(finding("CONFLICT", "error", name,
                                     f"declared with conflicting specifiers: {', '.join(sorted(distinct))}",
                                     "keep one declaration with one specifier"))
-        elif len(real) > 1:
-            findings.append(finding("DUPLICATE", "warn", name, f"declared {len(real)} times",
+        elif len(specs) > 1:
+            findings.append(finding("DUPLICATE", "warn", name, f"declared {len(specs)} times",
                                     "keep a single declaration"))
-        for spec, source in real:
+        for spec, source in specs:
             if not re.search(r"(===?|~=|@)", spec):
                 findings.append(finding("UNPINNED", "warn", name,
                                         f"no exact pin in {source} ({spec or 'bare name'})",

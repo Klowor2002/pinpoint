@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from pinpoint.audit import audit, near, norm, parse_requirement  # noqa: E402
@@ -156,6 +157,69 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(parse_requirement("Requests>=2"), ("requests", ">=2"))
         self.assertIsNone(parse_requirement("# just a comment"))
 
+    def test_hostile_pyproject_types_never_crash(self):
+        variants = [
+            'project = "oops"\n',
+            '[project]\nname = "x"\noptional-dependencies = ["pytest==8.0"]\n',
+            '[project]\nname = "x"\ndependencies = [123, "requests==2.0"]\n',
+            '[tool.poetry.dependencies]\nrequests = [{version = "==2.0"}, {version = "==2.1"}]\n',
+            'tool = "oops"\n',
+            '[tool]\npoetry = "oops"\n',
+        ]
+        for text in variants:
+            with self.subTest(pyproject=text):
+                r = self.run_audit({"app.py": "import os\n", "pyproject.toml": text})
+                self.assertIn("summary", r)  # degrades to findings, never a traceback
+
+    def test_unreadable_files_degrade_not_crash(self):
+        real_read = Path.read_text
+
+        def denied(self, *args, **kwargs):
+            if self.name == "requirements.txt":
+                raise PermissionError("denied")
+            return real_read(self, *args, **kwargs)
+
+        with Project() as root:
+            build(root, {"app.py": "import os\n", "requirements.txt": "flask==3.0\n"})
+            with mock.patch.object(Path, "read_text", denied):
+                r = audit(root, dist_map={})
+            self.assertTrue(r["ok"])  # unreadable requirements = no declarations, no crash
+        with Project() as root:
+            build(root, {"app.py": "import os\n"})
+            with mock.patch.object(Path, "iterdir", side_effect=PermissionError("denied")):
+                r = audit(root, dist_map={})
+            self.assertTrue(r["ok"])  # unreadable local dir = no local modules, no crash
+
+    def test_conflict_ignores_specifier_spacing(self):
+        files = {"app.py": "import requests\n", "requirements.txt": "requests>=2.0\n",
+                 "pyproject.toml": '[project]\nname = "x"\ndependencies = ["requests >= 2.0"]\n'}
+        got = codes(self.run_audit(files))
+        self.assertNotIn(("CONFLICT", "requests"), got)
+        self.assertIn(("DUPLICATE", "requests"), got)
+        clash = {"app.py": "import flask\n", "requirements.txt": "flask==3.0\nflask==2.0\n"}
+        self.assertIn(("CONFLICT", "flask"), codes(self.run_audit(clash)))
+
+    def test_requirements_include_loop_via_parent_path(self):
+        files = {"app.py": "import flask\n", "requirements.txt": "-r x/a.txt\n",
+                 "x/a.txt": "-r ../x/a.txt\nflask==3.0\n"}
+        self.assertEqual(self.run_audit(files)["findings"], [])  # included once, then stops
+
+    def test_bom_and_encoding_cookie(self):
+        with Project() as root:
+            build(root, {"app.py": "import requests, flask\n"})
+            (root / "requirements.txt").write_bytes(b"\xef\xbb\xbfrequests==2.0\n")
+            (root / "pyproject.toml").write_bytes(
+                b'\xef\xbb\xbf[project]\nname = "x"\ndependencies = ["flask==3.0"]\n')
+            (root / "legacy.py").write_bytes(
+                "# -*- coding: latin-1 -*-\nimport os\nx = 'café'\n".encode("latin-1"))
+            self.assertEqual(audit(root, dist_map={})["findings"], [])
+
+    def test_shadow_only_for_top_level_packages(self):
+        nested = {"app.py": "import json\n", "tests/json/__init__.py": ""}
+        self.assertNotIn(("SHADOW", "json"), codes(self.run_audit(nested)))
+        top = {"app.py": "import json\n", "json/__init__.py": ""}
+        self.assertIn(("SHADOW", "json"), codes(self.run_audit(top)))
+
     def test_render_and_html(self):
         r = self.run_audit({"app.py": "import requests\n"})
         plain = render(r, color=False)
@@ -200,6 +264,13 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("\033[", r.stdout)
             self.assertIn("all imports accounted for", r.stdout)
         self.assertIn("pinpoint 1.0.0", self.cli("--version").stdout)
+
+    def test_hostile_pyproject_cli_no_traceback(self):
+        with Project() as root:
+            build(root, {"app.py": "import os\n", "pyproject.toml": 'project = "oops"\n'})
+            r = self.cli(str(root))
+            self.assertIn(r.returncode, (0, 1, 2))
+            self.assertNotIn("Traceback", r.stderr)
 
     def test_self_audit_is_clean(self):
         # Pinpoint on its own repo: stdlib only, nothing declared, nothing missing.

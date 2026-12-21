@@ -1,6 +1,6 @@
 # ◆ Pinpoint
 
-**A dependency & supply-chain auditor for Python projects — in 289 lines of
+**A dependency & supply-chain auditor for Python projects — in 298 lines of
 pure standard library.** Point it at any project: it reads every import,
 cross-checks them against what the project *declared*, and reports what's
 missing, unused, unpinned, duplicated, conflicting, shadowing the stdlib,
@@ -8,7 +8,7 @@ or one typo away from a popular package. Offline, read-only, zero installs.
 
 > **Code Olympics Winter Championship 2026 — Sprint discipline.**
 > ≤300 non-blank non-comment lines, standard library only. Verified with the
-> official `sprint_count.py`: **289 / 300** (tests, docs and config are free
+> official `sprint_count.py`: **298 / 300** (tests, docs and config are free
 > under the brief's counting rule). Built entirely inside the 18–21 Dec
 > 2026 build window.
 
@@ -87,7 +87,7 @@ Real output on a four-line demo project:
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 24 tests, unittest only
+python3 -m unittest discover -s tests -v   # 31 tests, unittest only
 ```
 
 Fixtures are generated in temp dirs (no committed fixture code). Coverage
@@ -101,11 +101,12 @@ runs Pinpoint on this repo and demands a clean verdict.
 - **Declared set is the truth.** The installed environment only *helps*
   resolve aliases; an uninstalled-but-declared dependency is never "missing".
 - **Hostile input degrades, never crashes.** Syntax errors, unreadable
-  files, broken `pyproject.toml`, empty trees and 20k-file trees all produce
-  findings or verdicts, not tracebacks.
+  files, broken or wrongly-typed `pyproject.toml` sections, BOM/encoding-
+  cookie files, looping `-r` includes, empty trees and 20k-file trees all
+  produce findings or verdicts, not tracebacks — each pinned by a test.
 - **Severity is glyph + word, never colour alone**, and plain mode
   (`--no-color`, `NO_COLOR`, pipes) keeps the identical layout.
-- **The face fits the budget too:** `pinpoint/report.py` is 57 of the 289
+- **The face fits the budget too:** `pinpoint/report.py` is 57 of the 298
   counted lines, terminal and HTML reports included.
 
 ## Limitations (honest list)
@@ -118,6 +119,8 @@ runs Pinpoint on this repo and demands a clean verdict.
   list — a smoke alarm, not a registry audit. No network calls are made.
 - Namespace packages without `__init__.py` outside root/`src/` may read as
   third-party.
+- `TYPE_CHECKING`-only imports count as real imports: undeclared, they read
+  as `MISSING` — declare them (e.g. in optional-dependencies) to silence it.
 
 ## AI tools
 
@@ -129,9 +132,9 @@ the official line counter are the proof artifacts.
 ## Layout
 
 ```text
-pinpoint/audit.py    core: parsing, AST scan, checks        (196 lines)
+pinpoint/audit.py    core: parsing, AST scan, checks        (205 lines)
 pinpoint/report.py   the face: terminal + HTML reports      ( 57 lines)
 pinpoint/cli.py      flags, exit codes                      ( 33 lines)
 pinpoint/__init__.py, __main__.py                           (  3 lines)
-tests/               24 unittest tests (free under Sprint counting)
+tests/               31 unittest tests (free under Sprint counting)
 ```

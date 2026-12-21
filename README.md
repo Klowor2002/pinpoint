@@ -14,6 +14,8 @@ or one typo away from a popular package. Offline, read-only, zero installs.
 
 ![Pinpoint auditing a messy demo project](docs/demo.png)
 
+▶ **[68-second demo video](docs/demo.mp4)** — real runs, no mockups.
+
 ## Run it (30 seconds, nothing to install)
 
 ```bash
